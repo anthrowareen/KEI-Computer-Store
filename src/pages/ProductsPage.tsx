@@ -38,7 +38,8 @@ export default function ProductsPage() {
     setParams(next)
   }
 
-  const title = category?.name ?? (params.get('search') ? 'Search results' : currentSort === 'deals' ? 'Sample offers' : 'All products')
+  const title = category?.name ?? (params.get('search') ? 'Search results' : currentSort === 'deals' ? (mode === 'demo' ? 'Sample offers' : 'Featured offers') : 'All products')
+  const pricedProducts = activeProducts.filter((product) => product.price != null)
   const activeFilters = refinementKeys.filter((key) => params.has(key))
 
   return (
@@ -48,7 +49,7 @@ export default function ProductsPage() {
         <div><p className="eyebrow">{mode === 'demo' ? 'Demo catalog · local to this browser' : 'KEI Computer Store catalog'}</p><h1>{title}</h1><p>Review product details and confirm availability with the store.</p></div>
         <label className="catalog-sort">Sort by
           <span className="select-wrap"><select aria-label="Sort products" value={currentSort} onChange={(event) => setParam('sort', event.target.value)}>
-            <option value="popularity">Popularity</option><option value="price-asc">Price: low to high</option><option value="price-desc">Price: high to low</option><option value="newest">Newest</option><option value="deals">Sample offers</option>
+            <option value="popularity">Popularity</option><option value="price-asc">Price: low to high</option><option value="price-desc">Price: high to low</option><option value="newest">Newest</option><option value="deals">{mode === 'demo' ? 'Sample offers' : 'Featured offers'}</option>
           </select><ChevronDown size={15} aria-hidden="true" /></span>
         </label>
       </header>
@@ -64,8 +65,8 @@ export default function ProductsPage() {
           <select id="filter-category" value={category?.slug ?? ''} onChange={(event) => setParam('category', event.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}</select>
           <label className="filter-label" htmlFor="filter-brand">Brand</label>
           <select id="filter-brand" value={params.get('brand') ?? ''} onChange={(event) => setParam('brand', event.target.value)}><option value="">All brands</option>{brands.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
-          <fieldset className="filter-group"><legend>Price range</legend><div className="price-fields"><label>Min<input type="number" min="0" inputMode="decimal" placeholder="0" value={params.get('min') ?? ''} onChange={(event) => setParam('min', event.target.value, true)} /></label><label>Max<input type="number" min="0" inputMode="decimal" placeholder="No limit" value={params.get('max') ?? ''} onChange={(event) => setParam('max', event.target.value, true)} /></label></div><small>{money.format(0)} – {money.format(Math.max(0, ...activeProducts.map(({ price }) => price ?? 0)))}</small></fieldset>
-          <label className="filter-label" htmlFor="filter-availability">Demo listing status</label>
+          <fieldset className="filter-group"><legend>Price range</legend><div className="price-fields"><label>Min<input type="number" min="0" inputMode="decimal" placeholder="0" value={params.get('min') ?? ''} onChange={(event) => setParam('min', event.target.value, true)} /></label><label>Max<input type="number" min="0" inputMode="decimal" placeholder="No limit" value={params.get('max') ?? ''} onChange={(event) => setParam('max', event.target.value, true)} /></label></div>{pricedProducts.length > 0 && <small>{money.format(0)} – {money.format(Math.max(...pricedProducts.map(({ price }) => price ?? 0)))}</small>}</fieldset>
+          <label className="filter-label" htmlFor="filter-availability">{mode === 'demo' ? 'Demo listing status' : 'Availability'}</label>
           <select id="filter-availability" value={params.get('availability') ?? ''} onChange={(event) => setParam('availability', event.target.value)}><option value="">Any availability</option><option value="in_stock">In stock</option><option value="out_of_stock">Out of stock</option><option value="check_at_store">Check at store</option></select>
           {(category?.slug === 'laptops' || !category) && <div className="laptop-filters"><h3>Laptop specifications</h3>
             <label className="filter-label" htmlFor="filter-cpu">Processor</label><select id="filter-cpu" value={params.get('cpu') ?? ''} onChange={(event) => setParam('cpu', event.target.value)}><option value="">Any processor</option>{cpus.map((cpu) => <option key={cpu} value={cpu}>{cpu}</option>)}</select>

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   BadgeInfo,
   BookOpenCheck,
+  Box,
   Headset,
   MessageCircleMore,
   ShieldQuestion,
@@ -19,9 +20,23 @@ import { audienceCards, categories as homeCategories } from '../data/homepage'
 import { useCatalog } from '../state/CatalogContext'
 
 const heroImage = 'https://images.unsplash.com/photo-1661006670127-b560e732ce28?auto=format&fit=crop&w=1600&q=88'
+const categoryPresentationBySlug = new Map(homeCategories.map((item) => [item.slug as string, item]))
 
 export default function HomePage() {
-  const { mode } = useCatalog()
+  const { mode, categories: liveCategories, loading } = useCatalog()
+  const displayedCategories = liveCategories.length
+    ? liveCategories.map((category) => {
+        const preset = categoryPresentationBySlug.get(category.slug)
+        return {
+          slug: category.slug,
+          title: category.name,
+          description: preset?.description || category.description || 'Browse available listings',
+          icon: preset?.icon ?? Box,
+        }
+      })
+    : mode === 'demo' && loading
+      ? homeCategories
+      : []
   return (
     <main>
       <section className="hero-section page-wrap" aria-labelledby="hero-heading">
@@ -57,7 +72,7 @@ export default function HomePage() {
             <div><p className="eyebrow">Find your starting point</p><h2 id="category-heading">Browse by category</h2><p className="section-description">Explore the parts and devices that make a setup yours.</p></div>
             <Link className="section-link" to="/products">View all categories <ArrowRight size={16} /></Link>
           </div>
-          <div className="category-grid">{homeCategories.map((category) => <CategoryCard key={category.slug} category={category} />)}</div>
+          {displayedCategories.length > 0 && <div className="category-grid">{displayedCategories.map((category) => <CategoryCard key={category.slug} category={category} />)}</div>}
         </section>
 
         <FeaturedProducts />

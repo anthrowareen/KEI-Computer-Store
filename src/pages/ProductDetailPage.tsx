@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, Check, Clock3, Cpu, Laptop, Monitor, PanelsTopLeft, ShieldQuestion, Cable, Keyboard, Headphones, Copy, MapPin, MessageCircle } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { ImageWithFallback } from '../components/ImageWithFallback'
@@ -6,7 +6,7 @@ import { ProductCard } from '../components/ProductCard'
 import { store } from '../config/store'
 import { useCatalog } from '../state/CatalogContext'
 import type { Product, ProductCategory, ProductCondition } from '../types/product'
-import { brandKey } from '../utils/productCatalog'
+import { brandKey, categoryLabel } from '../utils/productCatalog'
 import { formatMoney } from '../utils/money'
 import { configuredInquiryLinks, createInquiryMessage } from '../utils/productInquiry'
 
@@ -16,17 +16,24 @@ const availabilityLabels = { in_stock: 'In stock', out_of_stock: 'Out of stock',
 
 export default function ProductDetailPage() {
   const { slug } = useParams()
-  const { products, loading, error, mode } = useCatalog()
+  const { products, categories, loading, error, mode } = useCatalog()
   const [selectedImage, setSelectedImage] = useState(0)
   const [inquiryMessage, setInquiryMessage] = useState('')
   const [inquiryFeedback, setInquiryFeedback] = useState('')
   const product = products.find((item) => item.slug === slug)
 
+  useEffect(() => {
+    setSelectedImage(0)
+    setInquiryMessage('')
+    setInquiryFeedback('')
+  }, [slug])
+
   if (loading) return <main className="page-wrap catalog-state" role="status">Loading product information…</main>
   if (error) return <main className="page-wrap catalog-state catalog-error" role="alert"><h1>Product information unavailable</h1><p>{error}</p><Link className="button button-primary" to="/products">Back to catalog</Link></main>
   if (!product) return <main className="page-wrap product-not-found"><p className="eyebrow">Catalog</p><h1>We couldn’t find that product</h1><p>This product may no longer be published. Browse the catalog for currently published products.</p><Link className="button button-primary" to="/products"><ArrowLeft size={16} /> Back to the catalog</Link></main>
 
-  const categoryName = product.category
+  const categoryName = categories.find((item) => item.slug === product.category)?.name ?? categoryLabel(product.category)
+  const categoryHref = `/products?category=${encodeURIComponent(product.category)}`
   const Icon = icons[product.category as ProductCategory] ?? Laptop
   const activeImage = product.images[selectedImage] ?? product.images[0]
   const relatedProducts = products.filter((item) => item.id !== product.id && (item.category === product.category || brandKey(item) === brandKey(product))).slice(0, 4)
@@ -42,8 +49,8 @@ export default function ProductDetailPage() {
   }
 
   return <main className="page-wrap product-detail-page">
-    <nav className="breadcrumbs" aria-label="Breadcrumb"><Link to="/">Home</Link><span>/</span><Link to={`/products?category=${product.category}`}>{categoryName}</Link><span>/</span><span aria-current="page">{product.name}</span></nav>
-    <Link className="catalog-back-link" to={`/products?category=${product.category}`}><ArrowLeft size={15} /> Back to {categoryName}</Link>
+    <nav className="breadcrumbs" aria-label="Breadcrumb"><Link to="/">Home</Link><span>/</span><Link to={categoryHref}>{categoryName}</Link><span>/</span><span aria-current="page">{product.name}</span></nav>
+    <Link className="catalog-back-link" to={categoryHref}><ArrowLeft size={15} /> Back to {categoryName}</Link>
     <section className="detail-hero">
       <div className="detail-gallery"><div className="detail-main-image"><ImageWithFallback src={activeImage?.publicUrl ?? product.imageUrl} alt={activeImage?.altText ?? product.imageAlt} className="detail-image" fallbackIcon={Icon} loading="eager" /></div>
         {product.images.length > 1 && <div className="detail-thumbnails" aria-label="Product images">{product.images.map((image, index) => <button key={image.id} type="button" className={selectedImage === index ? 'active' : ''} aria-label={`Show image ${index + 1}: ${image.altText || product.name}`} aria-pressed={selectedImage === index} onClick={() => setSelectedImage(index)}><ImageWithFallback className="detail-thumbnail-image" src={image.publicUrl} alt={image.altText || `${product.name} image ${index + 1}`} fallbackIcon={Icon} /></button>)}</div>}
@@ -61,7 +68,7 @@ export default function ProductDetailPage() {
       </div>
     </section>
     <section className="specification-section" aria-labelledby="spec-heading"><div className="section-heading-row"><div><p className="eyebrow">Product information</p><h2 id="spec-heading">Specifications & included items</h2></div></div><div className="specification-table-wrap"><table className="specification-table"><tbody>
-      {product.technicalSpecifications.map((item) => <tr key={item.label}><th scope="row">{item.label}</th><td>{item.value}</td></tr>)}
+      {product.technicalSpecifications.map((item, index) => <tr key={`${item.label}:${item.value}:${index}`}><th scope="row">{item.label}</th><td>{item.value}</td></tr>)}
       <tr><th scope="row">Condition</th><td>{product.condition ? conditionLabels[product.condition] : 'To be confirmed'}</td></tr>
       <tr><th scope="row">Availability</th><td>{product.availabilityStatus ? availabilityLabels[product.availabilityStatus] : 'Check at store'}</td></tr>
       <tr><th scope="row">Warranty</th><td>{product.warrantyDetails || 'Warranty details to be confirmed.'}</td></tr>
@@ -69,6 +76,6 @@ export default function ProductDetailPage() {
       {product.conditionNotes && <tr><th scope="row">Condition notes</th><td>{product.conditionNotes}</td></tr>}
       {product.knownDefects && <tr><th scope="row">Known defects</th><td>{product.knownDefects}</td></tr>}
     </tbody></table></div></section>
-    {relatedProducts.length > 0 && <section className="related-products"><div className="section-heading-row"><div><p className="eyebrow">Keep exploring</p><h2>Related products</h2></div><Link className="section-link" to={`/products?category=${product.category}`}>View category</Link></div><div className="product-grid">{relatedProducts.map((item) => <ProductCard key={item.id} product={item} />)}</div></section>}
+    {relatedProducts.length > 0 && <section className="related-products"><div className="section-heading-row"><div><p className="eyebrow">Keep exploring</p><h2>Related products</h2></div><Link className="section-link" to={categoryHref}>View category</Link></div><div className="product-grid">{relatedProducts.map((item) => <ProductCard key={item.id} product={item} />)}</div></section>}
   </main>
 }

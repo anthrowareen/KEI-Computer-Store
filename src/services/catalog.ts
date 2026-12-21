@@ -1,14 +1,22 @@
+import { store } from '../config/store'
 import { categories as demoCategories } from '../data/homepage'
 import { products as seedProducts } from '../data/products'
 import { catalogMode, supabase, supabaseConfigurationMessage } from '../lib/supabase'
 import type { Category, Product, ProductDraft, ProductImage, PublicationStatus } from '../types/product'
-import { filterPublicCatalogRows, filterPublicDemoProducts, normalizePublicSpecifications, resolveSignedImageUrl } from '../utils/catalogIntegrity'
+import { extractStructuredHardwareSpecs, filterPublicCatalogRows, filterPublicDemoProducts, normalizePublicSpecifications, resolveSignedImageUrls } from '../utils/catalogIntegrity'
 
 const PRODUCT_KEY = 'kei-catalog-demo-v2'
 const CATEGORY_KEY = 'kei-categories-demo-v1'
 const IMAGE_BUCKET = 'product-images'
+const SIGNED_URL_TTL_SECONDS = 60 * 15
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024
-const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
+const IMAGE_EXTENSION_BY_TYPE: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+}
+const ACCEPTED_IMAGE_TYPES = Object.keys(IMAGE_EXTENSION_BY_TYPE)
 
 export class CatalogServiceError extends Error {
   constructor(message: string, readonly code: 'configuration' | 'network' | 'validation' | 'permission' | 'not-found' | 'unknown' = 'unknown') {
@@ -31,32 +39,50 @@ function throwIfError(error: { message: string; code?: string } | null) {
   throw new CatalogServiceError(error.message, code)
 }
 
-async function mapImage(row: Record<string, unknown>, client: NonNullable<typeof supabase>): Promise<ProductImage> {
+function mapImageWithUrl(row: Record<string, unknown>, signedUrls: Map<string, string>): ProductImage {
   const storagePath = String(row.storage_path ?? '')
-  const publicUrl = await resolveSignedImageUrl(() => client.storage.from(IMAGE_BUCKET).createSignedUrl(storagePath, 60 * 15))
   return {
     id: String(row.id ?? ''), productId: String(row.product_id ?? ''), storagePath,
     altText: String(row.alt_text ?? ''), sortOrder: Number(row.sort_order ?? 0),
-    publicUrl,
+    publicUrl: signedUrls.get(storagePath) ?? '',
   }
 }
 
-async function mapProduct(row: Record<string, unknown>, client: NonNullable<typeof supabase>): Promise<Product> {
-  const category = row.categories as { id?: string; name?: string; slug?: string; is_active?: boolean } | null
-  const images = (await Promise.all(((row.product_images as Record<string, unknown>[] | null) ?? []).map((image) => mapImage(image, client)))).sort((a, b) => a.sortOrder - b.sortOrder)
+async function signStoragePaths(rows: Record<string, unknown>[], client: NonNullable<typeof supabase>): Promise<Map<string, string>> {
+  const paths = rows.flatMap((row) =>
+    ((row.product_images as Record<string, unknown>[] | null) ?? [])
+      .map((image) => String(image.storage_path ?? ''))
+      .filter(Boolean),
+  )
+  return resolveSignedImageUrls(paths, (uniquePaths) => client.storage.from(IMAGE_BUCKET).createSignedUrls(uniquePaths, SIGNED_URL_TTL_SECONDS))
+}
+
+function mapProductWithUrls(row: Record<string, unknown>, signedUrls: Map<string, string>): Product {
+  const category = (Array.isArray(row.categories) ? row.categories[0] : row.categories) as { id?: string; name?: string; slug?: string; is_active?: boolean } | null
+  const images = ((row.product_images as Record<string, unknown>[] | null) ?? [])
+    .map((image) => mapImageWithUrl(image, signedUrls))
+    .sort((a, b) => a.sortOrder - b.sortOrder)
   const technicalSpecifications = normalizePublicSpecifications(row.specifications)
+  const hardwareSpecs = extractStructuredHardwareSpecs(technicalSpecifications)
   return {
     id: String(row.id), slug: String(row.slug), name: String(row.name), sku: String(row.sku), brand: String(row.brand ?? ''),
     model: String(row.model ?? ''), category: String(category?.slug ?? ''), categoryId: String(row.category_id ?? '') || null,
-    price: row.price == null ? null : Number(row.price), currency: String(row.currency ?? 'USD'), description: String(row.description ?? ''),
+    price: row.price == null ? null : Number(row.price), currency: String(row.currency ?? store.currency), description: String(row.description ?? ''),
     images, imageUrl: images[0]?.publicUrl ?? '', imageAlt: images[0]?.altText ?? `${String(row.name)} product image`,
     condition: (row.condition as Product['condition']) ?? null, availabilityStatus: (row.availability_status as Product['availabilityStatus']) ?? null,
     publicationStatus: row.publication_status as PublicationStatus,
     specifications: technicalSpecifications.map((spec) => `${spec.label}: ${spec.value}`), technicalSpecifications,
     includedAccessories: (row.included_accessories as string[] | null) ?? [], warrantyDetails: String(row.warranty_details ?? ''),
     conditionNotes: String(row.condition_notes ?? ''), knownDefects: String(row.known_defects ?? ''),
-    updatedAt: String(row.updated_at ?? '') || null, isFeatured: Boolean(row.is_featured), newest: false, popularity: 0, featuredIn: [],
+    updatedAt: String(row.updated_at ?? '') || null, isFeatured: Boolean(row.is_featured),
+    ...hardwareSpecs, newest: false, popularity: 0, featuredIn: [],
   }
+}
+
+async function mapProducts(rows: Record<string, unknown>[], client: NonNullable<typeof supabase>): Promise<Product[]> {
+  if (!rows.length) return []
+  const signedUrls = await signStoragePaths(rows, client)
+  return rows.map((row) => mapProductWithUrls(row, signedUrls))
 }
 
 function localRead<T>(key: string, fallback: T): T {
@@ -91,7 +117,7 @@ export const catalogService = {
     const { data, error } = await client.from('products').select('*, categories!products_category_id_fkey(id,name,slug,is_active), product_images(*)').eq('publication_status', 'published').order('name')
     throwIfError(error)
     const publicRows = filterPublicCatalogRows((data ?? []) as unknown as { publication_status?: unknown; categories?: { is_active?: unknown } | { is_active?: unknown }[] | null; [key: string]: unknown }[])
-    return Promise.all(publicRows.map((row) => mapProduct(row, client)))
+    return mapProducts(publicRows, client)
   },
 
   async listAdminProducts(): Promise<Product[]> {
@@ -99,7 +125,7 @@ export const catalogService = {
     const client = requireSupabase()
     const { data, error } = await client.from('products').select('*, categories!products_category_id_fkey(id,name,slug), product_images(*)').order('updated_at', { ascending: false })
     throwIfError(error)
-    return Promise.all((data ?? []).map((row) => mapProduct(row as unknown as Record<string, unknown>, client)))
+    return mapProducts((data ?? []) as unknown as Record<string, unknown>[], client)
   },
 
   async getAdminProduct(id: string): Promise<Product | null> {
@@ -107,7 +133,9 @@ export const catalogService = {
     const client = requireSupabase()
     const { data, error } = await client.from('products').select('*, categories!products_category_id_fkey(id,name,slug), product_images(*)').eq('id', id).maybeSingle()
     throwIfError(error)
-    return data ? await mapProduct(data as unknown as Record<string, unknown>, client) : null
+    if (!data) return null
+    const [mapped] = await mapProducts([data as unknown as Record<string, unknown>], client)
+    return mapped ?? null
   },
 
   async listCategories(includeInactive = false): Promise<Category[]> {
@@ -132,6 +160,7 @@ export const catalogService = {
       const duplicate = rows.find((product) => product.id !== id && ((input.sku.trim() && product.sku.toLowerCase() === input.sku.trim().toLowerCase()) || (slug && product.slug.toLowerCase() === slug.toLowerCase())))
       if (duplicate) throw new CatalogServiceError('SKU and URL slug must be unique.', 'validation')
       const category = demoCategoryRows().find((item) => item.id === input.categoryId)
+      const hardwareSpecs = extractStructuredHardwareSpecs(input.specifications)
       const next: Product = {
         ...(existing ?? { id: `demo-${crypto.randomUUID()}`, images: [], imageUrl: '', imageAlt: '', specifications: [], technicalSpecifications: [], featuredIn: [] }),
         ...input, id: existing?.id ?? `demo-${crypto.randomUUID()}`, category: category?.slug ?? '', categoryId: input.categoryId,
@@ -139,6 +168,8 @@ export const catalogService = {
         imageAlt: existing?.images[0]?.altText ?? existing?.imageAlt ?? '', updatedAt: new Date().toISOString(),
         popularity: existing?.popularity ?? 0, newest: existing?.newest ?? false, featuredIn: existing?.featuredIn ?? [], isFeatured: input.isFeatured,
         technicalSpecifications: input.specifications, specifications: input.specifications.map((item) => `${item.label}: ${item.value}`),
+        cpu: hardwareSpecs.cpu ?? existing?.cpu, gpu: hardwareSpecs.gpu ?? existing?.gpu,
+        ramGb: hardwareSpecs.ramGb ?? existing?.ramGb, storageGb: hardwareSpecs.storageGb ?? existing?.storageGb,
       }
       localWrite(PRODUCT_KEY, existing ? rows.map((product) => product.id === id ? next : product) : [next, ...rows])
       return next
@@ -159,7 +190,8 @@ export const catalogService = {
     let query = id ? client.from('products').update(payload).eq('id', id) : client.from('products').insert(payload)
     const { data, error } = await query.select('*, categories!products_category_id_fkey(id,name,slug), product_images(*)').single()
     throwIfError(error)
-    return await mapProduct(data as unknown as Record<string, unknown>, client)
+    const [mapped] = await mapProducts([data as unknown as Record<string, unknown>], client)
+    return mapped
   },
 
   async setPublicationStatus(id: string, status: PublicationStatus): Promise<void> {
@@ -171,7 +203,10 @@ export const catalogService = {
       return
     }
     const client = requireSupabase()
-    const { error } = await client.from('products').update({ publication_status: status }).eq('id', id)
+    const { data: authData, error: authError } = await client.auth.getUser()
+    throwIfError(authError)
+    if (!authData.user) throw new CatalogServiceError('Your session has expired. Sign in again.', 'permission')
+    const { error } = await client.from('products').update({ publication_status: status, updated_by: authData.user.id }).eq('id', id)
     throwIfError(error)
   },
 
@@ -195,14 +230,22 @@ export const catalogService = {
   },
 
   async saveCategory(category: Pick<Category, 'name' | 'slug' | 'description' | 'isActive'>, id?: string): Promise<void> {
+    const name = category.name.trim()
+    const slug = category.slug.trim()
+    if (!name || name.length > 100) throw new CatalogServiceError('Category name must be between 1 and 100 characters.', 'validation')
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new CatalogServiceError('Use lowercase letters, numbers, and single hyphens in the category slug.', 'validation')
     if (catalogMode === 'demo') {
       const rows = demoCategoryRows()
+      if (rows.some((item) => item.id !== id && item.slug.toLowerCase() === slug.toLowerCase())) {
+        throw new CatalogServiceError('A category with that URL slug already exists.', 'validation')
+      }
       const categoryId = id ?? `demo-category-${crypto.randomUUID()}`
-      localWrite(CATEGORY_KEY, id ? rows.map((item) => item.id === id ? { ...item, ...category, updatedAt: new Date().toISOString() } : item) : [...rows, { id: categoryId, ...category, updatedAt: new Date().toISOString() }])
+      const nextCategory = { name, slug, description: category.description.trim(), isActive: category.isActive }
+      localWrite(CATEGORY_KEY, id ? rows.map((item) => item.id === id ? { ...item, ...nextCategory, updatedAt: new Date().toISOString() } : item) : [...rows, { id: categoryId, ...nextCategory, updatedAt: new Date().toISOString() }])
       return
     }
     const client = requireSupabase()
-    const payload = { name: category.name.trim(), slug: category.slug.trim(), description: category.description.trim() || null, is_active: category.isActive }
+    const payload = { name, slug, description: category.description.trim() || null, is_active: category.isActive }
     const { error } = id ? await client.from('categories').update(payload).eq('id', id) : await client.from('categories').insert(payload)
     throwIfError(error)
   },
@@ -220,7 +263,7 @@ export const catalogService = {
       return image
     }
     const client = requireSupabase()
-    const extension = file.name.split('.').pop()?.toLowerCase() || 'img'
+    const extension = IMAGE_EXTENSION_BY_TYPE[file.type]
     const storagePath = `products/${productId}/${crypto.randomUUID()}.${extension}`
     const { data: order, error: orderError } = await client.from('product_images').select('sort_order').eq('product_id', productId).order('sort_order', { ascending: false }).limit(1).maybeSingle()
     throwIfError(orderError)
@@ -229,13 +272,29 @@ export const catalogService = {
     throwIfError(uploadError)
     const { data, error } = await client.from('product_images').insert({ product_id: productId, storage_path: storagePath, alt_text: altText.trim(), sort_order: sortOrder }).select('*').single()
     if (error) { await client.storage.from(IMAGE_BUCKET).remove([storagePath]); throwIfError(error) }
-    return await mapImage(data as unknown as Record<string, unknown>, client)
+    const signedUrls = await resolveSignedImageUrls([storagePath], (uniquePaths) => client.storage.from(IMAGE_BUCKET).createSignedUrls(uniquePaths, SIGNED_URL_TTL_SECONDS))
+    return mapImageWithUrl(data as unknown as Record<string, unknown>, signedUrls)
   },
 
   async updateImage(image: ProductImage, updates: { altText?: string; sortOrder?: number }): Promise<void> {
     if (catalogMode === 'demo') {
       const products = demoProducts()
-      localWrite(PRODUCT_KEY, products.map((product) => product.id !== image.productId ? product : { ...product, images: product.images.map((item) => item.id !== image.id ? item : { ...item, ...updates }).sort((a, b) => a.sortOrder - b.sortOrder), imageAlt: updates.altText ?? product.imageAlt }))
+      localWrite(PRODUCT_KEY, products.map((product) => {
+        if (product.id !== image.productId) return product
+        const images = product.images
+          .map((item) => item.id !== image.id ? item : {
+            ...item,
+            ...(updates.altText === undefined ? {} : { altText: updates.altText.trim() }),
+            ...(updates.sortOrder === undefined ? {} : { sortOrder: updates.sortOrder }),
+          })
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+        return {
+          ...product,
+          images,
+          imageUrl: images[0]?.publicUrl ?? '',
+          imageAlt: images[0]?.altText ?? `${product.name} product image`,
+        }
+      }))
       return
     }
     const client = requireSupabase()
@@ -247,14 +306,18 @@ export const catalogService = {
   async deleteProductImage(image: ProductImage): Promise<void> {
     if (catalogMode === 'demo') {
       const products = demoProducts()
-      localWrite(PRODUCT_KEY, products.map((product) => product.id !== image.productId ? product : { ...product, images: product.images.filter((item) => item.id !== image.id), imageUrl: product.images.find((item) => item.id !== image.id)?.publicUrl ?? '', imageAlt: product.images.find((item) => item.id !== image.id)?.altText ?? '' }))
+      localWrite(PRODUCT_KEY, products.map((product) => {
+        if (product.id !== image.productId) return product
+        const images = product.images.filter((item) => item.id !== image.id).sort((a, b) => a.sortOrder - b.sortOrder)
+        return { ...product, images, imageUrl: images[0]?.publicUrl ?? '', imageAlt: images[0]?.altText ?? `${product.name} product image` }
+      }))
       return
     }
     const client = requireSupabase()
     const { error } = await client.from('product_images').delete().eq('id', image.id)
     throwIfError(error)
     const { error: storageError } = await client.storage.from(IMAGE_BUCKET).remove([image.storagePath])
-    throwIfError(storageError)
+    if (storageError) throw new CatalogServiceError(`Photo was removed from the product, but private image cleanup needs attention: ${storageError.message}`, 'unknown')
   },
 }
 

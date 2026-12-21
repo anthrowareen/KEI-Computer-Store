@@ -24,18 +24,27 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState('')
   const membershipCheck = useRef(0)
   const userActionStarted = useRef(false)
+  const activeUserId = useRef<string | null>(null)
 
-  const verifyMembership = useCallback(async (nextUser: User | null): Promise<boolean> => {
+  const verifyMembership = useCallback(async (nextUser: User | null, options?: { preserveAdminIfSameUser?: boolean }): Promise<boolean> => {
     const checkId = ++membershipCheck.current
+    const keepCurrentAdmin = Boolean(options?.preserveAdminIfSameUser && nextUser && activeUserId.current === nextUser.id)
+    activeUserId.current = nextUser?.id ?? null
     setUser(nextUser)
-    setIsAdmin(false)
-    if (!nextUser || !supabase) return false
+    if (!keepCurrentAdmin) setIsAdmin(false)
+    if (!nextUser || !supabase) {
+      setIsAdmin(false)
+      return false
+    }
     try {
       const { data, error: queryError } = await supabase.from('admin_users').select('user_id').eq('user_id', nextUser.id).maybeSingle()
       if (checkId !== membershipCheck.current) return false
       if (queryError) {
-        setError('Administrator access could not be verified. Please try again or contact the project owner.')
-        return false
+        if (!keepCurrentAdmin) {
+          setIsAdmin(false)
+          setError('Administrator access could not be verified. Please try again or contact the project owner.')
+        }
+        return keepCurrentAdmin
       }
       const authorized = Boolean(data)
       setIsAdmin(authorized)
@@ -43,8 +52,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       return authorized
     } catch {
       if (checkId !== membershipCheck.current) return false
-      setError('Administrator access could not be verified. Please try again or contact the project owner.')
-      return false
+      if (!keepCurrentAdmin) {
+        setIsAdmin(false)
+        setError('Administrator access could not be verified. Please try again or contact the project owner.')
+      }
+      return keepCurrentAdmin
     }
   }, [])
 
@@ -74,10 +86,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         setLoading(false)
       }
     })
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       window.setTimeout(() => {
         if (!active) return
-        void verifyMembership(session?.user ?? null).finally(() => {
+        const preserveAdminIfSameUser = event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED'
+        void verifyMembership(session?.user ?? null, { preserveAdminIfSameUser }).finally(() => {
           if (!active) return
           if (!restorationComplete) {
             restorationComplete = true
@@ -111,7 +124,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     userActionStarted.current = true
     membershipCheck.current += 1
     setLoading(true)
-    try { const { error: signOutError } = await supabase.auth.signOut(); if (signOutError) throw signOutError; setUser(null); setIsAdmin(false); setError('') }
+    try { const { error: signOutError } = await supabase.auth.signOut(); if (signOutError) throw signOutError; activeUserId.current = null; setUser(null); setIsAdmin(false); setError('') }
     catch { setError('Sign out failed. Please try again.') }
     finally { setLoading(false) }
   }, [])

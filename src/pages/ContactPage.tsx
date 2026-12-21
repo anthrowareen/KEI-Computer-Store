@@ -2,11 +2,13 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { StoreVisitPanel } from "../components/StoreVisitPanel";
 import { store } from "../config/store";
+import { useCatalog } from "../state/CatalogContext";
 import { configuredInquiryLinks } from "../utils/productInquiry";
 
 const contactMessage = `Hello, I would like to ask a question about ${store.name}. Please let me know the confirmed store details.`;
 
 export default function ContactPage() {
+  const { mode } = useCatalog();
   const channels = configuredInquiryLinks(contactMessage, {
     email: store.supportEmail,
     telegram: store.socialLinks.telegram,
@@ -24,8 +26,9 @@ export default function ContactPage() {
         <p className="eyebrow">A physical computer store</p>
         <h1>Visit or contact KEI Computer Store</h1>
         <p>
-          Browse example products online, then confirm current product details
-          with the store before making a visit.
+          {mode === "demo"
+            ? "Browse example products online, then confirm current product details with the store before making a visit."
+            : "Browse published products online, then confirm current product details with the store before making a visit."}
         </p>
       </header>
       <StoreVisitPanel />

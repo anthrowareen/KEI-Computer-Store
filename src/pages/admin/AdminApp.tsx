@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Archive, ArrowLeft, Check, CircleAlert, ExternalLink, ImagePlus, LogOut, PackagePlus, Plus, Save, ShieldCheck, Trash2, Upload, X } from 'lucide-react'
 import { useAdminAuth } from '../../state/AdminAuthContext'
 import { useCatalog } from '../../state/CatalogContext'
@@ -31,7 +31,7 @@ function AdminLayout() {
 }
 
 function AdminShell({ email, demo = false, onSignOut }: { email: string; demo?: boolean; onSignOut?: () => void }) {
-  return <div className="admin-shell"><aside className="admin-sidebar"><Link className="admin-brand" to="/admin"><span>{store.monogram}</span>{store.name}<small>{demo ? 'DEMO · NOT PRIVATE' : 'PRIVATE CATALOG'}</small></Link><nav aria-label="Administration"><Link to="/admin">Overview</Link><Link to="/admin/products">Products</Link><Link to="/admin/categories">Categories</Link></nav>{onSignOut && <button className="admin-signout" type="button" onClick={onSignOut}><LogOut size={16} /> Sign out</button>}</aside><div className="admin-main"><header className="admin-topbar"><div><span>{demo ? 'DEMO DATA · LOCAL TO THIS BROWSER' : 'Catalog management'}</span><strong>{email}</strong></div></header><main className="admin-content"><Outlet /></main></div></div>
+  return <div className="admin-shell"><aside className="admin-sidebar"><Link className="admin-brand" to="/admin"><span>{store.monogram}</span>{store.name}<small>{demo ? 'DEMO · NOT PRIVATE' : 'PRIVATE CATALOG'}</small></Link><nav aria-label="Administration"><NavLink to="/admin" end>Overview</NavLink><NavLink to="/admin/products">Products</NavLink><NavLink to="/admin/categories">Categories</NavLink></nav>{onSignOut && <button className="admin-signout" type="button" onClick={onSignOut}><LogOut size={16} /> Sign out</button>}</aside><div className="admin-main"><header className="admin-topbar"><div><span>{demo ? 'DEMO DATA · LOCAL TO THIS BROWSER' : 'Catalog management'}</span><strong>{email}</strong></div></header><main className="admin-content"><Outlet /></main></div></div>
 }
 
 export function AdminLoginPage() {
@@ -70,8 +70,32 @@ function DemoWarning() {
 function AdminOverview() {
   const { mode } = useCatalog()
   const [counts, setCounts] = useState({ published: 0, drafts: 0, archived: 0 })
-  useEffect(() => { void catalogService.listAdminProducts().then((items) => setCounts({ published: items.filter((item) => item.publicationStatus === 'published').length, drafts: items.filter((item) => item.publicationStatus === 'draft').length, archived: items.filter((item) => item.publicationStatus === 'archived').length })).catch(() => setCounts({ published: 0, drafts: 0, archived: 0 })) }, [])
-  return <><DemoWarning /><header className="admin-page-heading admin-heading-actions"><div><p className="eyebrow">Catalog overview · {mode === 'demo' ? 'DEMO' : 'PRIVATE'}</p><h1>Product management</h1><p>Maintain the products customers can review and ask about at the physical store.</p></div><Link className="button button-primary" to="/admin/products/new"><PackagePlus size={16} /> Add product</Link></header><div className="admin-metric-grid"><article><span>Published</span><strong>{counts.published}</strong></article><article><span>Drafts</span><strong>{counts.drafts}</strong></article><article><span>Archived</span><strong>{counts.archived}</strong></article></div><section className="admin-panel"><h2>Next actions</h2><p>Review draft information, confirm condition and availability, add product photos, then publish approved listings.</p><div className="admin-action-row"><Link className="button button-secondary" to="/admin/products">Manage products and drafts</Link></div></section></>
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    setError('')
+    void catalogService.listAdminProducts()
+      .then((items) => {
+        if (!active) return
+        setCounts({
+          published: items.filter((item) => item.publicationStatus === 'published').length,
+          drafts: items.filter((item) => item.publicationStatus === 'draft').length,
+          archived: items.filter((item) => item.publicationStatus === 'archived').length,
+        })
+      })
+      .catch((cause) => {
+        if (!active) return
+        setCounts({ published: 0, drafts: 0, archived: 0 })
+        setError(cause instanceof Error ? cause.message : 'Catalog counts could not be loaded.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [])
+  return <><DemoWarning /><header className="admin-page-heading admin-heading-actions"><div><p className="eyebrow">Catalog overview · {mode === 'demo' ? 'DEMO' : 'PRIVATE'}</p><h1>Product management</h1><p>Maintain the products customers can review and ask about at the physical store.</p></div><Link className="button button-primary" to="/admin/products/new"><PackagePlus size={16} /> Add product</Link></header>{error && <p className="admin-alert" role="alert">{error}</p>}<div className="admin-metric-grid"><article><span>Published</span><strong>{loading ? '—' : counts.published}</strong></article><article><span>Drafts</span><strong>{loading ? '—' : counts.drafts}</strong></article><article><span>Archived</span><strong>{loading ? '—' : counts.archived}</strong></article></div><section className="admin-panel"><h2>Next actions</h2><p>Review draft information, confirm condition and availability, add product photos, then publish approved listings.</p><div className="admin-action-row"><Link className="button button-secondary" to="/admin/products">Manage products and drafts</Link></div></section></>
 }
 
 function AdminProductsPage() {
@@ -162,7 +186,17 @@ function AdminProductFormPage() {
     if (!productId) return
     if (status === 'archived' && !window.confirm('Archive this product? It will disappear from the public catalog.')) return
     setSaving(true); setError('')
-    try { await catalogService.setPublicationStatus(productId, status); const next = await catalogService.getAdminProduct(productId); if (next) { setSavedProduct(next); setDraft(productToDraft(next)) }; setSuccess(status === 'archived' ? 'Product archived.' : status === 'draft' ? 'Product unpublished and saved as a draft.' : 'Product published.'); await refreshPublic() }
+    try {
+      await catalogService.setPublicationStatus(productId, status)
+      const next = await catalogService.getAdminProduct(productId)
+      if (next) {
+        setSavedProduct(next)
+        if (dirty) setDraft((current) => ({ ...current, publicationStatus: next.publicationStatus }))
+        else setDraft(productToDraft(next))
+      }
+      setSuccess(status === 'archived' ? 'Product archived.' : status === 'draft' ? 'Product unpublished and saved as a draft.' : 'Product published.')
+      await refreshPublic()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Publication status could not be changed.') }
     finally { setSaving(false) }
   }
@@ -200,7 +234,7 @@ function AdminProductFormPage() {
     </form>
     <ProductImageManager product={productId ? savedProduct : null} onChanged={async () => { if (!productId) return; const latest = await catalogService.getAdminProduct(productId); if (latest) setSavedProduct(latest); await refreshPublic() }} />
     <section className="admin-panel"><h2>E. Publication</h2><p className="admin-section-help">Save a draft to keep working later. Publishing makes this listing visible in the public catalog after all required details are complete.</p><label className="admin-checkbox"><input type="checkbox" disabled={saving} checked={draft.isFeatured} onChange={(event) => update('isFeatured', event.target.checked)} /> Feature on homepage</label><div className="admin-form-actions"><button type="button" className="button button-secondary" disabled={saving} onClick={() => void save('draft')}><Save size={15} /> {saving ? 'Saving…' : 'Save draft'}</button><button type="button" className="button button-primary" disabled={saving} onClick={() => void save('published')}>{saving ? 'Saving…' : savedProduct?.publicationStatus === 'published' ? 'Save and publish' : 'Publish product'}</button>{savedProduct?.publicationStatus === 'published' && <button type="button" className="button button-secondary" disabled={saving} onClick={() => void changeStatus('draft')}>Unpublish</button>}{productId && savedProduct?.publicationStatus !== 'archived' && <button type="button" className="button button-secondary" disabled={saving} onClick={() => void changeStatus('archived')}><Archive size={15} /> Archive</button>}{productId && <button type="button" className="admin-danger-button" disabled={saving} onClick={() => void deleteProduct()}><Trash2 size={15} /> Delete</button>}</div></section>
-    <div className="admin-preview-link"><Link to={`/products/${draft.slug}`} target="_blank">Preview public product page <ExternalLink size={14} /></Link><span>Unsaved or draft products are not available to public visitors.</span></div>
+    <div className="admin-preview-link">{draft.slug.trim() ? <Link to={`/products/${encodeURIComponent(draft.slug.trim())}`} target="_blank" rel="noreferrer">Preview public product page <ExternalLink size={14} /></Link> : <span>Add a URL slug and publish to preview the public product page.</span>}<span>Unsaved or draft products are not available to public visitors.</span></div>
   </>
 }
 
@@ -233,17 +267,32 @@ function ProductImageManager({ product, onChanged }: { product: Product | null; 
     const images = product.images.slice().sort((a, b) => a.sortOrder - b.sortOrder)
     const index = images.findIndex((item) => item.id === image.id)
     const target = index + delta
-    if (target < 0 || target >= images.length) return
-    const first = images[index], second = images[target]
+    if (index < 0 || target < 0 || target >= images.length) return
+    const reordered = images.slice()
+    const [moved] = reordered.splice(index, 1)
+    reordered.splice(target, 0, moved)
     setBusy(true); setMessage('')
-    try { await catalogService.updateImage(first, { sortOrder: second.sortOrder }); await catalogService.updateImage(second, { sortOrder: first.sortOrder }); await onChanged(); setMessageKind('status'); setMessage('Photo order updated.') }
-    catch (cause) { setMessageKind('error'); setMessage(cause instanceof Error ? cause.message : 'Photo order could not be updated.') }
+    try {
+      const updates = reordered
+        .map((item, nextOrder) => ({ item, nextOrder }))
+        .filter(({ item, nextOrder }) => item.sortOrder !== nextOrder)
+      for (const { item, nextOrder } of updates) {
+        await catalogService.updateImage(item, { sortOrder: nextOrder })
+      }
+      await onChanged(); setMessageKind('status'); setMessage('Photo order updated.')
+    }
+    catch (cause) {
+      await onChanged().catch(() => {})
+      setMessageKind('error'); setMessage(cause instanceof Error ? cause.message : 'Photo order could not be updated.')
+    }
     finally { setBusy(false) }
   }
   async function saveAlt(image: ProductImage, value: string) {
     if (busy) return
+    const trimmed = value.trim()
+    if (trimmed === image.altText.trim()) return
     setBusy(true)
-    try { await catalogService.updateImage(image, { altText: value }); await onChanged(); setMessageKind('status'); setMessage('Alternative text saved.') }
+    try { await catalogService.updateImage(image, { altText: trimmed }); await onChanged(); setMessageKind('status'); setMessage('Alternative text saved.') }
     catch (cause) { setMessageKind('error'); setMessage(cause instanceof Error ? cause.message : 'Alternative text could not be saved.') }
     finally { setBusy(false) }
   }
@@ -255,7 +304,7 @@ function ProductImageManager({ product, onChanged }: { product: Product | null; 
     catch (cause) { setMessageKind('error'); setMessage(cause instanceof Error ? cause.message : 'Photo could not be removed.') }
     finally { setBusy(false) }
   }
-  return <section className="admin-panel admin-image-manager"><h2>D. Product photos</h2><p>Use JPEG, PNG, WebP, or AVIF images up to 8 MB each. Accurate alternative text is required. Photos use private storage.</p>{!product ? <p className="admin-photo-next-step">Save a draft below to unlock photo uploads. After saving, choose a photo here.</p> : <><div className="admin-image-upload"><label className="admin-file-field"><span><ImagePlus size={18} /> Choose photo</span><input type="file" accept="image/jpeg,image/png,image/webp,image/avif" disabled={busy} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setAltText(''); setMessage(''); setMessageKind('status'); event.currentTarget.value = '' }} /></label>{file && <div className="admin-image-selection"><img src={previewUrl} alt="" /><div className="admin-image-selection-copy"><strong className="admin-image-file-name">{file.name}</strong><label>{requiredLabelText('Alternative text')}<input disabled={busy} value={altText} onChange={(event) => { setAltText(event.target.value); setMessage(''); setMessageKind('status') }} placeholder="Describe what this photo shows" /></label><button type="button" className="button button-primary" onClick={() => void upload()} disabled={busy}><Upload size={15} /> {busy ? 'Uploading…' : 'Upload photo'}</button></div></div>}</div><h3 className="admin-uploaded-heading">Uploaded photos ({product.images.length})</h3>{product.images.length ? <div className="admin-image-grid">{product.images.slice().sort((a, b) => a.sortOrder - b.sortOrder).map((image, index) => <article key={image.id}><img src={image.publicUrl} alt={image.altText} /><label>Alternative text<input disabled={busy} defaultValue={image.altText} onBlur={(event) => event.target.value !== image.altText && void saveAlt(image, event.target.value)} /></label><div className="admin-image-actions"><button type="button" disabled={busy || index === 0} onClick={() => void reorder(image, -1)}>Move up</button><button type="button" disabled={busy || index === product.images.length - 1} onClick={() => void reorder(image, 1)}>Move down</button><button type="button" className="danger" disabled={busy} onClick={() => void removeImage(image)}>Remove</button></div></article>)}</div> : <p className="admin-photo-next-step">No photos yet. Choose a photo above when you are ready.</p>}</>}{message && <p className="admin-form-message" role={messageKind === 'error' ? 'alert' : 'status'} aria-live={messageKind === 'error' ? 'assertive' : 'polite'}>{busy && <span className="admin-upload-spinner" aria-hidden="true" />}{message}</p>}</section>
+  return <section className="admin-panel admin-image-manager"><h2>D. Product photos</h2><p>Use JPEG, PNG, WebP, or AVIF images up to 8 MB each. Accurate alternative text is required. Photos use private storage.</p>{!product ? <p className="admin-photo-next-step">Save a draft below to unlock photo uploads. After saving, choose a photo here.</p> : <><div className="admin-image-upload"><label className="admin-file-field"><span><ImagePlus size={18} /> Choose photo</span><input type="file" accept="image/jpeg,image/png,image/webp,image/avif" disabled={busy} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setAltText(''); setMessage(''); setMessageKind('status'); event.currentTarget.value = '' }} /></label>{file && <div className="admin-image-selection"><img src={previewUrl} alt="" /><div className="admin-image-selection-copy"><strong className="admin-image-file-name">{file.name}</strong><label>{requiredLabelText('Alternative text')}<input disabled={busy} value={altText} onChange={(event) => { setAltText(event.target.value); setMessage(''); setMessageKind('status') }} placeholder="Describe what this photo shows" /></label><button type="button" className="button button-primary" onClick={() => void upload()} disabled={busy}><Upload size={15} /> {busy ? 'Uploading…' : 'Upload photo'}</button></div></div>}</div><h3 className="admin-uploaded-heading">Uploaded photos ({product.images.length})</h3>{product.images.length ? <div className="admin-image-grid">{product.images.slice().sort((a, b) => a.sortOrder - b.sortOrder).map((image, index) => <article key={image.id}><img src={image.publicUrl} alt={image.altText} /><label>Alternative text<input disabled={busy} defaultValue={image.altText} onBlur={(event) => void saveAlt(image, event.target.value)} /></label><div className="admin-image-actions"><button type="button" disabled={busy || index === 0} onClick={() => void reorder(image, -1)}>Move up</button><button type="button" disabled={busy || index === product.images.length - 1} onClick={() => void reorder(image, 1)}>Move down</button><button type="button" className="danger" disabled={busy} onClick={() => void removeImage(image)}>Remove</button></div></article>)}</div> : <p className="admin-photo-next-step">No photos yet. Choose a photo above when you are ready.</p>}</>}{message && <p className="admin-form-message" role={messageKind === 'error' ? 'alert' : 'status'} aria-live={messageKind === 'error' ? 'assertive' : 'polite'}>{busy && <span className="admin-upload-spinner" aria-hidden="true" />}{message}</p>}</section>
 }
 
 function requiredLabelText(text: string) { return <span className="admin-required-label">{text} <span aria-hidden="true">*</span></span> }
@@ -271,7 +320,7 @@ function AdminCategoriesPage() {
   useEffect(() => { void load() }, [load])
   async function submit(event: FormEvent) { event.preventDefault(); setError(''); setBusy(true); try { await catalogService.saveCategory({ name, slug: slugify(slug), description, isActive: true }); setName(''); setSlug(''); setDescription(''); await load() } catch (cause) { setError(cause instanceof Error ? cause.message : 'Category could not be saved.') } finally { setBusy(false) } }
   async function toggle(category: Category) { try { await catalogService.saveCategory({ name: category.name, slug: category.slug, description: category.description, isActive: !category.isActive }, category.id); await load() } catch (cause) { setError(cause instanceof Error ? cause.message : 'Category could not be updated.') } }
-  return <><DemoWarning /><header className="admin-page-heading"><p className="eyebrow">Catalog structure</p><h1>Categories</h1><p>Categories make the product catalog easier to browse.</p></header>{error && <p className="admin-alert" role="alert">{error}</p>}<form className="admin-panel admin-category-form" onSubmit={submit}><h2>Add category</h2><div className="admin-form-grid"><label>Name<input required value={name} onChange={(event) => { setName(event.target.value); if (!slug) setSlug(slugify(event.target.value)) }} /></label><label>URL slug<input required value={slug} onChange={(event) => setSlug(slugify(event.target.value))} /></label><label className="span-two">Description<input value={description} onChange={(event) => setDescription(event.target.value)} /></label></div><button className="button button-primary" type="submit" disabled={busy}><Plus size={15} /> Save category</button></form><section className="admin-panel"><h2>Existing categories</h2><div className="admin-category-list">{items.map((category) => <article key={category.id}><div><strong>{category.name}</strong><small>/{category.slug}{category.description && ` · ${category.description}`}</small></div><span className={`admin-status ${category.isActive ? 'status-published' : 'status-archived'}`}>{category.isActive ? 'Active' : 'Inactive'}</span><button type="button" onClick={() => void toggle(category)}>{category.isActive ? 'Deactivate' : 'Activate'}</button></article>)}</div></section></>
+  return <><DemoWarning /><header className="admin-page-heading"><p className="eyebrow">Catalog structure</p><h1>Categories</h1><p>Categories make the product catalog easier to browse.</p></header>{error && <p className="admin-alert" role="alert">{error}</p>}<form className="admin-panel admin-category-form" onSubmit={submit}><h2>Add category</h2><div className="admin-form-grid"><label>Name<input required value={name} onChange={(event) => { const nextName = event.target.value; setName(nextName); if (!slug || slug === slugify(name)) setSlug(slugify(nextName)) }} /></label><label>URL slug<input required value={slug} onChange={(event) => setSlug(slugify(event.target.value))} /></label><label className="span-two">Description<input value={description} onChange={(event) => setDescription(event.target.value)} /></label></div><button className="button button-primary" type="submit" disabled={busy}><Plus size={15} /> Save category</button></form><section className="admin-panel"><h2>Existing categories</h2><div className="admin-category-list">{items.map((category) => <article key={category.id}><div><strong>{category.name}</strong><small>/{category.slug}{category.description && ` · ${category.description}`}</small></div><span className={`admin-status ${category.isActive ? 'status-published' : 'status-archived'}`}>{category.isActive ? 'Active' : 'Inactive'}</span><button type="button" onClick={() => void toggle(category)}>{category.isActive ? 'Deactivate' : 'Activate'}</button></article>)}</div></section></>
 }
 
 function AdminNotFound() { return <section className="admin-empty"><h1>Management page not found</h1><Link to="/admin">Back to overview</Link></section> }

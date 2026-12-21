@@ -13,7 +13,7 @@ export function AudienceCard({ card }: { card: AudienceCardData }) {
         <span className="audience-label">{card.audience}</span>
         <h3>{card.title}</h3>
         <p>{card.description}</p>
-        <Link to={`/products?category=${card.category}`} aria-label={`Browse ${card.category.replaceAll('-', ' ')} for ${card.audience.toLowerCase()}`}>
+        <Link to={`/products?category=${encodeURIComponent(card.category)}`} aria-label={`Browse ${card.category.replaceAll('-', ' ')} for ${card.audience.toLowerCase()}`}>
           Explore options <ArrowUpRight size={16} aria-hidden="true" />
         </Link>
       </div>

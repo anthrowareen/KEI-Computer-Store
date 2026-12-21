@@ -40,6 +40,63 @@ export async function resolveSignedImageUrl(
   }
 }
 
+export async function resolveSignedImageUrls(
+  paths: string[],
+  createSignedUrls: (paths: string[]) => Promise<{ data: { path?: string | null; signedUrl?: string | null; error?: string | null }[] | null; error: unknown | null }>,
+): Promise<Map<string, string>> {
+  const uniquePaths = [...new Set(paths.map((path) => path.trim()).filter(Boolean))]
+  const result = new Map<string, string>()
+  if (!uniquePaths.length) return result
+  try {
+    const { data, error } = await createSignedUrls(uniquePaths)
+    if (error || !Array.isArray(data)) return result
+    data.forEach((entry, index) => {
+      const path = typeof entry?.path === 'string' && entry.path ? entry.path : uniquePaths[index]
+      if (path && !entry?.error && typeof entry?.signedUrl === 'string' && entry.signedUrl) {
+        result.set(path, entry.signedUrl)
+      }
+    })
+  } catch {
+    return result
+  }
+  return result
+}
+
+export function extractStructuredHardwareSpecs(specifications: { label: string; value: string }[]): {
+  cpu?: string
+  gpu?: string
+  ramGb?: number
+  storageGb?: number
+} {
+  let cpu: string | undefined
+  let gpu: string | undefined
+  let ramGb: number | undefined
+  let storageGb: number | undefined
+
+  for (const { label, value } of specifications) {
+    const normalized = label.trim().toLowerCase()
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (!cpu && /\b(cpu|processor)\b/.test(normalized) && !/\b(cooler|cooling|socket|fan|paste)\b/.test(normalized)) cpu = trimmed
+    if (!gpu && /\b(gpu|graphics|video card)\b/.test(normalized) && !/\b(memory|vram|ram|cooler|clock)\b/.test(normalized)) gpu = trimmed
+    if (ramGb === undefined && /\b(ram|memory)\b/.test(normalized) && !/\b(graphics|video|vram|gpu)\b/.test(normalized)) {
+      ramGb = parseCapacityGb(trimmed)
+    }
+    if (storageGb === undefined && /\b(storage|ssd|hdd|drive)\b/.test(normalized)) {
+      storageGb = parseCapacityGb(trimmed)
+    }
+  }
+  return { cpu, gpu, ramGb, storageGb }
+}
+
+function parseCapacityGb(value: string): number | undefined {
+  const match = value.match(/\b(\d+(?:\.\d+)?)\s*(tb|gb)\b/i)
+  if (!match) return undefined
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount <= 0) return undefined
+  return match[2].toLowerCase() === 'tb' ? Math.round(amount * 1024) : Math.round(amount)
+}
+
 export function imageDisplayState(src: string, failedSrc: string | null): 'image' | 'fallback' {
   return !src.trim() || failedSrc === src ? 'fallback' : 'image'
 }
